@@ -140,6 +140,8 @@ jobs:
 
       - name: Build @m2p/typst
         working-directory: packages/typst.ts
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_AUTH_TOKEN }}
         run: yarn build
 
       - name: Rename and publish @m2p/typst

@@ -64,6 +64,13 @@ jobs:
             const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8"));
             pkg.name = "@m2p/typst-ts-web-compiler";
             pkg.version = process.env.INPUT_VERSION?.trim() || `${pkg.version}-m2p.${process.env.RUN_NUMBER}`;
+            pkg.repository = {
+              type: "git",
+              url: "git+https://github.com/md2pdf/typst.ts.git",
+              directory: "packages/compiler",
+            };
+            pkg.homepage = "https://github.com/md2pdf/typst.ts#readme";
+            pkg.bugs = { url: "https://github.com/md2pdf/typst.ts/issues" };
             pkg.publishConfig = { access: "public", provenance: true };
             if (pkg.scripts) delete pkg.scripts.prepublish;
             fs.writeFileSync(pkgPath, JSON.stringify(pkg, null, 2) + "\n", "utf8");

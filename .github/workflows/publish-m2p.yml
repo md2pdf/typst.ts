@@ -115,9 +115,11 @@ jobs:
           fi
 
       - name: Install JS dependencies for @m2p/typst
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_AUTH_TOKEN }}
         run: |
           corepack enable
-          yarn install --immutable || yarn install
+          yarn install --frozen-lockfile || yarn install
 
       - name: Rewrite compiler imports in packages/typst.ts/src
         run: |

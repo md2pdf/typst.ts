@@ -175,7 +175,11 @@ jobs:
               delete pkg.devDependencies["@myriaddreamin/typst-ts-web-compiler"];
               pkg.devDependencies["@m2p/typst-ts-web-compiler"] = process.env.COMPILER_VERSION;
             }
-            if (pkg.scripts) delete pkg.scripts.prepublish;
+            if (pkg.scripts) {
+              delete pkg.scripts.prepublish;
+              pkg.scripts.build =
+                "node scripts/mkdir.mjs && tsc -p ./tsconfig.lib.json && tsc -p ./tsconfig.cjs.json && node scripts/transform.mjs && yarn build:main";
+            }
             fs.writeFileSync(pkgPath, JSON.stringify(pkg, null, 2) + "\n", "utf8");
           '
 

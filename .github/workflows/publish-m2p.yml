@@ -1,0 +1,92 @@
+name: Publish @m2p/typst-ts-web-compiler
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Optional explicit npm version (defaults to <pkg.version>-m2p.<run_number>)"
+        required: false
+        type: string
+      dist_tag:
+        description: "npm dist-tag (e.g. latest, next)"
+        required: false
+        default: "latest"
+        type: string
+      dry_run:
+        description: "Build and run npm publish --dry-run without publishing"
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  build-and-publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Rust toolchain
+        uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          toolchain: 1.92.0
+          target: wasm32-unknown-unknown
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install wasm-pack
+        uses: jetli/wasm-pack-action@v0.4.0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          registry-url: "https://registry.npmjs.org"
+
+      - name: Build @m2p/typst-ts-web-compiler WASM package
+        working-directory: packages/compiler
+        run: |
+          wasm-pack build --target web --scope m2p -- --no-default-features --features web,misc
+          node ../tools/wasm-debundle.mjs
+
+      - name: Rename package to @m2p/typst-ts-web-compiler
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const pkgPath = "packages/compiler/package.json";
+            const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8"));
+            pkg.name = "@m2p/typst-ts-web-compiler";
+            pkg.version = process.env.INPUT_VERSION?.trim() || `${pkg.version}-m2p.${process.env.RUN_NUMBER}`;
+            pkg.publishConfig = { access: "public", provenance: true };
+            if (pkg.scripts) delete pkg.scripts.prepublish;
+            fs.writeFileSync(pkgPath, JSON.stringify(pkg, null, 2) + "\n", "utf8");
+            console.log(`Prepared ${pkg.name}@${pkg.version}`);
+          '
+
+      - name: Upload built pkg artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: m2p-typst-ts-web-compiler-pkg
+          path: |
+            packages/compiler/package.json
+            packages/compiler/pkg
+
+      - name: Publish to npm
+        working-directory: packages/compiler
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_AUTH_TOKEN }}
+          DIST_TAG: ${{ inputs.dist_tag || 'latest' }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          if [ "$DRY_RUN" = "true" ]; then
+            npm publish --dry-run --access public --tag "$DIST_TAG"
+          else
+            npm publish --access public --provenance --tag "$DIST_TAG"
+          fi

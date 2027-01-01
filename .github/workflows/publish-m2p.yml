@@ -1,4 +1,4 @@
-name: Publish @m2p/typst-ts-web-compiler
+name: Publish @m2p/typst packages
 
 on:
   workflow_dispatch:
@@ -11,6 +11,15 @@ on:
         description: "npm dist-tag (e.g. latest, next)"
         required: false
         default: "latest"
+        type: string
+      publish_compiler:
+        description: "Build and publish @m2p/typst-ts-web-compiler"
+        required: false
+        default: true
+        type: boolean
+      compiler_version:
+        description: "Compiler version for @m2p/typst dependency (defaults to current run version)"
+        required: false
         type: string
       dry_run:
         description: "Build and run npm publish --dry-run without publishing"
@@ -29,57 +38,169 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7
 
-      - name: Setup Rust toolchain
-        uses: actions-rust-lang/setup-rust-toolchain@v1
-        with:
-          toolchain: 1.92.0
-          target: wasm32-unknown-unknown
-
-      - name: Cache Cargo artifacts
-        uses: Swatinem/rust-cache@v2
-
-      - name: Install wasm-pack
-        uses: jetli/wasm-pack-action@v0.4.0
-
       - name: Setup Node.js
         uses: actions/setup-node@v7
         with:
           node-version: 24
           registry-url: "https://registry.npmjs.org"
 
+      - name: Resolve target versions
+        id: meta
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_COMPILER_VERSION: ${{ inputs.compiler_version }}
+          PUBLISH_COMPILER: ${{ inputs.publish_compiler }}
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const { execSync } = require("node:child_process");
+            const base = JSON.parse(fs.readFileSync("packages/compiler/package.json", "utf8")).version;
+            const target = process.env.INPUT_VERSION?.trim() || `${base}-m2p.${process.env.RUN_NUMBER}`;
+            let compilerVer = process.env.INPUT_COMPILER_VERSION?.trim();
+            if (!compilerVer) {
+              if (process.env.PUBLISH_COMPILER === "true") {
+                compilerVer = target;
+              } else {
+                compilerVer = execSync("npm view @m2p/typst-ts-web-compiler version", { encoding: "utf8" }).trim();
+              }
+            }
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, `version=${target}\ncompiler_version=${compilerVer}\n`);
+            console.log(`Target version: ${target}, compiler dep: ${compilerVer}`);
+          '
+
+      - name: Setup Rust toolchain
+        if: inputs.publish_compiler
+        uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          toolchain: 1.92.0
+          target: wasm32-unknown-unknown
+
+      - name: Cache Cargo artifacts
+        if: inputs.publish_compiler
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install wasm-pack
+        if: inputs.publish_compiler
+        uses: jetli/wasm-pack-action@v0.4.0
+
       - name: Build @m2p/typst-ts-web-compiler WASM package
+        if: inputs.publish_compiler
         working-directory: packages/compiler
         run: |
           wasm-pack build --target web --scope m2p -- --no-default-features --features web,misc
           node ../tools/wasm-debundle.mjs
 
-      - name: Rename package to @m2p/typst-ts-web-compiler
+      - name: Rename and publish @m2p/typst-ts-web-compiler
+        if: inputs.publish_compiler
+        working-directory: packages/compiler
         env:
-          INPUT_VERSION: ${{ inputs.version }}
-          RUN_NUMBER: ${{ github.run_number }}
+          TARGET_VERSION: ${{ steps.meta.outputs.version }}
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_AUTH_TOKEN }}
+          DIST_TAG: ${{ inputs.dist_tag || 'latest' }}
+          DRY_RUN: ${{ inputs.dry_run }}
         run: |
           node -e '
             const fs = require("node:fs");
-            const pkgPath = "packages/compiler/package.json";
+            const pkgPath = "package.json";
             const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8"));
             pkg.name = "@m2p/typst-ts-web-compiler";
-            pkg.version = process.env.INPUT_VERSION?.trim() || `${pkg.version}-m2p.${process.env.RUN_NUMBER}`;
+            pkg.version = process.env.TARGET_VERSION;
+            pkg.repository = {
+              type: "git",
+              url: "git+https://github.com/md2pdf/typst.ts.git",
+              directory: "packages/compiler",
+            };
+            pkg.homepage = "https://github.com/md2pdf/typst.ts#readme";
+            pkg.bugs = { url: "https://github.com/md2pdf/typst.ts/issues" };
             pkg.publishConfig = { access: "public", provenance: true };
             if (pkg.scripts) delete pkg.scripts.prepublish;
             fs.writeFileSync(pkgPath, JSON.stringify(pkg, null, 2) + "\n", "utf8");
-            console.log(`Prepared ${pkg.name}@${pkg.version}`);
+          '
+          if [ "$DRY_RUN" = "true" ]; then
+            npm publish --dry-run --access public --tag "$DIST_TAG"
+          else
+            npm publish --access public --provenance --tag "$DIST_TAG"
+          fi
+
+      - name: Prepare @m2p/typst package.json and imports
+        env:
+          TARGET_VERSION: ${{ steps.meta.outputs.version }}
+          COMPILER_VERSION: ${{ steps.meta.outputs.compiler_version }}
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const rootPkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+            if (Array.isArray(rootPkg.workspaces)) {
+              rootPkg.workspaces = rootPkg.workspaces.filter(
+                (entry) => entry !== "packages/compiler" && entry !== "packages/renderer",
+              );
+              fs.writeFileSync("package.json", JSON.stringify(rootPkg, null, 2) + "\n", "utf8");
+            }
+            for (const rel of [
+              "packages/typst.ts/src/compiler.mts",
+              "packages/typst.ts/src/options.init.mts",
+              "packages/typst.ts/src/contrib/snippet.mts",
+            ]) {
+              const raw = fs.readFileSync(rel, "utf8");
+              const next = raw
+                .replaceAll(
+                  "@myriaddreamin/typst-ts-web-compiler",
+                  "@m2p/typst-ts-web-compiler",
+                )
+                .replaceAll("@myriaddreamin/typst.ts", "@m2p/typst");
+              fs.writeFileSync(rel, next, "utf8");
+            }
+            const pkgPath = "packages/typst.ts/package.json";
+            const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8"));
+            pkg.name = "@m2p/typst";
+            pkg.version = process.env.TARGET_VERSION;
+            pkg.repository = {
+              type: "git",
+              url: "git+https://github.com/md2pdf/typst.ts.git",
+              directory: "packages/typst.ts",
+            };
+            pkg.homepage = "https://github.com/md2pdf/typst.ts#readme";
+            pkg.bugs = { url: "https://github.com/md2pdf/typst.ts/issues" };
+            pkg.publishConfig = { access: "public", provenance: true };
+            pkg.dependencies = {
+              ...(pkg.dependencies || {}),
+              "@m2p/typst-ts-web-compiler": process.env.COMPILER_VERSION,
+            };
+            if (pkg.peerDependencies) {
+              delete pkg.peerDependencies["@myriaddreamin/typst-ts-web-compiler"];
+              pkg.peerDependencies["@myriaddreamin/typst-ts-renderer"] = "^0.7.0 || ^0.8.0-rc4";
+            }
+            if (pkg.peerDependenciesMeta) {
+              delete pkg.peerDependenciesMeta["@myriaddreamin/typst-ts-web-compiler"];
+            }
+            if (pkg.devDependencies) {
+              delete pkg.devDependencies["@myriaddreamin/typst-ts-web-compiler"];
+              pkg.devDependencies["@m2p/typst-ts-web-compiler"] = process.env.COMPILER_VERSION;
+            }
+            if (pkg.scripts) {
+              delete pkg.scripts.prepublish;
+              pkg.scripts.build =
+                "node scripts/mkdir.mjs && tsc -p ./tsconfig.lib.json && tsc -p ./tsconfig.cjs.json && node scripts/transform.mjs && yarn build:main";
+            }
+            fs.writeFileSync(pkgPath, JSON.stringify(pkg, null, 2) + "\n", "utf8");
           '
 
-      - name: Upload built pkg artifact
-        uses: actions/upload-artifact@v7
-        with:
-          name: m2p-typst-ts-web-compiler-pkg
-          path: |
-            packages/compiler/package.json
-            packages/compiler/pkg
+      - name: Install JS dependencies for @m2p/typst
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_AUTH_TOKEN }}
+        run: |
+          corepack enable
+          yarn install
 
-      - name: Publish to npm
-        working-directory: packages/compiler
+      - name: Build @m2p/typst
+        working-directory: packages/typst.ts
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_AUTH_TOKEN }}
+        run: yarn build
+
+      - name: Publish @m2p/typst
+        working-directory: packages/typst.ts
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_AUTH_TOKEN }}
           DIST_TAG: ${{ inputs.dist_tag || 'latest' }}

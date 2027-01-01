@@ -49,13 +49,22 @@ jobs:
         env:
           INPUT_VERSION: ${{ inputs.version }}
           INPUT_COMPILER_VERSION: ${{ inputs.compiler_version }}
+          PUBLISH_COMPILER: ${{ inputs.publish_compiler }}
           RUN_NUMBER: ${{ github.run_number }}
         run: |
           node -e '
             const fs = require("node:fs");
+            const { execSync } = require("node:child_process");
             const base = JSON.parse(fs.readFileSync("packages/compiler/package.json", "utf8")).version;
             const target = process.env.INPUT_VERSION?.trim() || `${base}-m2p.${process.env.RUN_NUMBER}`;
-            const compilerVer = process.env.INPUT_COMPILER_VERSION?.trim() || target;
+            let compilerVer = process.env.INPUT_COMPILER_VERSION?.trim();
+            if (!compilerVer) {
+              if (process.env.PUBLISH_COMPILER === "true") {
+                compilerVer = target;
+              } else {
+                compilerVer = execSync("npm view @m2p/typst-ts-web-compiler version", { encoding: "utf8" }).trim();
+              }
+            }
             fs.appendFileSync(process.env.GITHUB_OUTPUT, `version=${target}\ncompiler_version=${compilerVer}\n`);
             console.log(`Target version: ${target}, compiler dep: ${compilerVer}`);
           '

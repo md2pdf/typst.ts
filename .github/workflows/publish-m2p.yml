@@ -114,17 +114,20 @@ jobs:
             npm publish --access public --provenance --tag "$DIST_TAG"
           fi
 
-      - name: Install JS dependencies for @m2p/typst
+      - name: Prepare @m2p/typst package.json and imports
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_AUTH_TOKEN }}
-        run: |
-          corepack enable
-          yarn install --frozen-lockfile || yarn install
-
-      - name: Rewrite compiler imports in packages/typst.ts/src
+          TARGET_VERSION: ${{ steps.meta.outputs.version }}
+          COMPILER_VERSION: ${{ steps.meta.outputs.compiler_version }}
         run: |
           node -e '
             const fs = require("node:fs");
+            const rootPkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+            if (Array.isArray(rootPkg.workspaces)) {
+              rootPkg.workspaces = rootPkg.workspaces.filter(
+                (entry) => entry !== "packages/compiler" && entry !== "packages/renderer",
+              );
+              fs.writeFileSync("package.json", JSON.stringify(rootPkg, null, 2) + "\n", "utf8");
+            }
             for (const rel of [
               "packages/typst.ts/src/compiler.mts",
               "packages/typst.ts/src/options.init.mts",
@@ -136,26 +139,7 @@ jobs:
               );
               fs.writeFileSync(rel, next, "utf8");
             }
-          '
-
-      - name: Build @m2p/typst
-        working-directory: packages/typst.ts
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_AUTH_TOKEN }}
-        run: yarn build
-
-      - name: Rename and publish @m2p/typst
-        working-directory: packages/typst.ts
-        env:
-          TARGET_VERSION: ${{ steps.meta.outputs.version }}
-          COMPILER_VERSION: ${{ steps.meta.outputs.compiler_version }}
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_AUTH_TOKEN }}
-          DIST_TAG: ${{ inputs.dist_tag || 'latest' }}
-          DRY_RUN: ${{ inputs.dry_run }}
-        run: |
-          node -e '
-            const fs = require("node:fs");
-            const pkgPath = "package.json";
+            const pkgPath = "packages/typst.ts/package.json";
             const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8"));
             pkg.name = "@m2p/typst";
             pkg.version = process.env.TARGET_VERSION;
@@ -171,11 +155,41 @@ jobs:
               ...(pkg.dependencies || {}),
               "@m2p/typst-ts-web-compiler": process.env.COMPILER_VERSION,
             };
-            if (pkg.peerDependencies) delete pkg.peerDependencies["@myriaddreamin/typst-ts-web-compiler"];
-            if (pkg.peerDependenciesMeta) delete pkg.peerDependenciesMeta["@myriaddreamin/typst-ts-web-compiler"];
+            if (pkg.peerDependencies) {
+              delete pkg.peerDependencies["@myriaddreamin/typst-ts-web-compiler"];
+              pkg.peerDependencies["@myriaddreamin/typst-ts-renderer"] = "^0.7.0 || ^0.8.0-rc4";
+            }
+            if (pkg.peerDependenciesMeta) {
+              delete pkg.peerDependenciesMeta["@myriaddreamin/typst-ts-web-compiler"];
+            }
+            if (pkg.devDependencies) {
+              delete pkg.devDependencies["@myriaddreamin/typst-ts-web-compiler"];
+              pkg.devDependencies["@m2p/typst-ts-web-compiler"] = process.env.COMPILER_VERSION;
+            }
             if (pkg.scripts) delete pkg.scripts.prepublish;
             fs.writeFileSync(pkgPath, JSON.stringify(pkg, null, 2) + "\n", "utf8");
           '
+
+      - name: Install JS dependencies for @m2p/typst
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_AUTH_TOKEN }}
+        run: |
+          corepack enable
+          yarn install
+
+      - name: Build @m2p/typst
+        working-directory: packages/typst.ts
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_AUTH_TOKEN }}
+        run: yarn build
+
+      - name: Publish @m2p/typst
+        working-directory: packages/typst.ts
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_AUTH_TOKEN }}
+          DIST_TAG: ${{ inputs.dist_tag || 'latest' }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
           if [ "$DRY_RUN" = "true" ]; then
             npm publish --dry-run --access public --tag "$DIST_TAG"
           else

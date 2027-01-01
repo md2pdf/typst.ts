@@ -140,12 +140,15 @@ jobs:
             for (const rel of [
               "packages/typst.ts/src/compiler.mts",
               "packages/typst.ts/src/options.init.mts",
+              "packages/typst.ts/src/contrib/snippet.mts",
             ]) {
               const raw = fs.readFileSync(rel, "utf8");
-              const next = raw.replaceAll(
-                "@myriaddreamin/typst-ts-web-compiler",
-                "@m2p/typst-ts-web-compiler",
-              );
+              const next = raw
+                .replaceAll(
+                  "@myriaddreamin/typst-ts-web-compiler",
+                  "@m2p/typst-ts-web-compiler",
+                )
+                .replaceAll("@myriaddreamin/typst.ts", "@m2p/typst");
               fs.writeFileSync(rel, next, "utf8");
             }
             const pkgPath = "packages/typst.ts/package.json";
